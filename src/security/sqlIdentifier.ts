@@ -1,0 +1,31 @@
+import { ToolError } from "../errors.js";
+
+/** PostgreSQL silently truncates longer names, which could then match another object. */
+const MAX_IDENTIFIER_BYTES = 63;
+
+/** Quotes an exact name, such as one read from the catalog. */
+export function quoteIdent(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+/** Splits `schema.table` into exact names. Dots inside double quotes do not split. */
+export function parseName(raw: unknown): string[] {
+  if (typeof raw !== "string") throw new ToolError("INVALID_REQUEST", "An identifier must be a string.");
+  const parts = raw.trim().match(/(?:"(?:[^"]|"")*"|[^".])+|(?<=\.|^)(?=\.|$)/g) ?? [];
+  if (parts.join(".") !== raw.trim()) throw new ToolError("INVALID_REQUEST", `Invalid identifier: ${raw}`);
+  return parts.map((part) => {
+    const name = /^"(?:[^"]|"")*"$/.test(part) ? part.slice(1, -1).replace(/""/g, '"') : part;
+    if (!name || name.includes("\0") || Buffer.byteLength(name) > MAX_IDENTIFIER_BYTES) {
+      throw new ToolError("INVALID_REQUEST", `Invalid identifier: ${JSON.stringify(raw)}. Names must have 1 to ${MAX_IDENTIFIER_BYTES} bytes.`);
+    }
+    return name;
+  });
+}
+
+/** Column types are free-form DDL, so only block what could start a new statement. */
+export function assertSafeTypeSpec(raw: unknown): string {
+  if (typeof raw !== "string" || !raw.trim() || /;|--|\/\*|\*\//.test(raw)) {
+    throw new ToolError("INVALID_REQUEST", "A column type must be non-empty text without ';' or comments.");
+  }
+  return raw.trim();
+}

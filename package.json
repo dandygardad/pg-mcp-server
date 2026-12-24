@@ -1,0 +1,50 @@
+{
+  "name": "@dandygardad/pg-mcp-server",
+  "version": "0.1.0",
+  "description": "Model Context Protocol (MCP) server for PostgreSQL",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "pg-mcp-server": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc",
+    "prepare": "npm run build",
+    "start": "node dist/index.js",
+    "test": "vitest run --exclude test/roleGuard.test.ts && vitest run test/roleGuard.test.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "typescript": "^7.1.2",
+    "vitest": "^3.2.7"
+  },
+  "author": "dandygardad",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "postgresql",
+    "postgres",
+    "database",
+    "read-only"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dandygardad/pg-mcp-server.git"
+  },
+  "homepage": "https://github.com/dandygardad/pg-mcp-server",
+  "bugs": {
+    "url": "https://github.com/dandygardad/pg-mcp-server/issues"
+  }
+}

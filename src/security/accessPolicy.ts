@@ -1,0 +1,94 @@
+import { queryPlan, type Query } from "../db/Db.js";
+import { ToolError } from "../errors.js";
+import { quoteIdent } from "./sqlIdentifier.js";
+
+export interface AccessPolicy {
+  name: string;
+  allowedSchemas?: string[];
+  deniedSchemas?: string[];
+  /** Keys are schema.table patterns. */
+  allowedColumns?: Record<string, string[]>;
+  deniedColumns?: Record<string, string[]>;
+}
+
+const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const matches = (value: string, pattern: string) =>
+  new RegExp(`^${pattern.split("*").map(escapeRegex).join(".*")}$`, "i").test(value);
+
+export function isTableAllowed(policy: AccessPolicy, schema: string, table: string): boolean {
+  const hit = (pattern: string) => matches(schema, pattern) || matches(`${schema}.${table}`, pattern);
+  if (policy.deniedSchemas?.some(hit)) return false;
+  return !policy.allowedSchemas?.length || policy.allowedSchemas.some(hit);
+}
+
+export function assertTableAllowed(policy: AccessPolicy, schema: string, table: string): void {
+  if (!isTableAllowed(policy, schema, table)) {
+    throw new ToolError("SCHEMA_ACCESS_DENIED", `'${schema}.${table}' is blocked by the schema policy of environment '${policy.name}'.`);
+  }
+}
+
+export function isColumnAllowed(policy: AccessPolicy, tableRef: string, column: string): boolean {
+  const listed = (map: Record<string, string[]> = {}) =>
+    Object.entries(map).filter(([pattern]) => matches(tableRef, pattern)).flatMap(([, columns]) => columns.map((c) => c.toLowerCase()));
+  const name = column.toLowerCase();
+  const allowed = listed(policy.allowedColumns);
+  return !listed(policy.deniedColumns).includes(name) && (allowed.length === 0 || allowed.includes(name));
+}
+
+export function assertColumnsAllowed(policy: AccessPolicy, tableRef: string, columns: string[]): void {
+  const blocked = columns.filter((column) => !isColumnAllowed(policy, tableRef, column));
+  if (blocked.length > 0) {
+    throw new ToolError("COLUMN_ACCESS_DENIED", `Blocked by the column policy for '${tableRef}': ${blocked.join(", ")}.`);
+  }
+}
+
+export function filterRow(policy: AccessPolicy, tableRef: string, row: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(row).filter(([column]) => isColumnAllowed(policy, tableRef, column)));
+}
+
+/** Applies the policy to free-form SQL, using the tables and columns PostgreSQL itself plans to read. */
+export async function assertSqlAllowed(policy: AccessPolicy, q: Query, sql: string, params: unknown[]): Promise<void> {
+  const active = [policy.allowedSchemas, policy.deniedSchemas].some((list) => list?.length) ||
+    [policy.allowedColumns, policy.deniedColumns].some((map) => map && Object.keys(map).length);
+  if (!active) return;
+
+  const tables: { schema: string; table: string }[] = [];
+  const expressions: string[] = [];
+  const visit = (node: unknown): void => {
+    if (typeof node === "string") expressions.push(node);
+    else if (Array.isArray(node)) node.forEach(visit);
+    else if (node && typeof node === "object") {
+      const plan = node as Record<string, unknown>;
+      if (plan["Relation Name"]) tables.push({ schema: String(plan.Schema), table: String(plan["Relation Name"]) });
+      Object.values(plan).forEach(visit);
+    }
+  };
+  visit(await queryPlan(q, sql, params));
+
+  // A partition is checked under its own name and under the name of the table it belongs to.
+  const { rows } = await q(
+    `SELECT n.nspname AS schema, c.relname AS table, rn.nspname AS root_schema, rc.relname AS root_table,
+       ARRAY(SELECT a.attname::text FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS columns
+     FROM unnest($1::text[], $2::text[]) AS used(schema, name)
+     JOIN pg_catalog.pg_namespace n ON n.nspname = used.schema
+     JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = used.name
+     JOIN pg_catalog.pg_class rc ON rc.oid = COALESCE(pg_catalog.pg_partition_root(c.oid), c.oid)
+     JOIN pg_catalog.pg_namespace rn ON rn.oid = rc.relnamespace`,
+    [tables.map((t) => t.schema), tables.map((t) => t.table)],
+  );
+  for (const row of rows) {
+    for (const [schema, table] of [[row.schema, row.table], [row.root_schema, row.root_table]]) {
+      assertTableAllowed(policy, schema, table);
+      const blocked = row.columns.filter((column: string) => !isColumnAllowed(policy, `${schema}.${table}`, column));
+      if (blocked.length === 0) continue;
+      // "t.*" in a plan is a whole-row reference.
+      const forbidden = new RegExp(`\\.\\*|(?<![\\w$])(${blocked.flatMap((c: string) => [c, quoteIdent(c)]).map(escapeRegex).join("|")})(?![\\w$])`, "i");
+      if (expressions.some((text) => forbidden.test(text))) {
+        throw new ToolError(
+          "COLUMN_ACCESS_DENIED",
+          `The query may read blocked columns of '${schema}.${table}' (${blocked.join(", ")}). Select only permitted columns by name.`,
+        );
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "scripts": [
+    {
+      "name": "find_user_by_email",
+      "description": "Look up a user by email address",
+      "file": "find_user_by_email.sql",
+      "readonly": true,
+      "parameters": [{ "name": "email", "type": "string", "required": true }]
+    }
+  ]
+}

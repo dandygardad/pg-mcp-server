@@ -1,0 +1,33 @@
+{
+  "defaultEnvironment": "prod",
+  "scriptsPath": "/absolute/path/to/scripts",
+  "secrets": {
+    "providers": [{ "type": "env" }, { "type": "dotenv", "path": "/absolute/path/to/secrets.env" }]
+  },
+  "environments": [
+    {
+      "name": "prod",
+      "description": "Production, read-only",
+      "server": "db.example.com",
+      "database": "app",
+      "username": "mcp_reader",
+      "password": "${secret:PROD_DB_PASSWORD}",
+      "sslMode": "verify-full",
+      "readonly": true,
+      "maxRowsDefault": 500,
+      "requestTimeout": 30,
+      "deniedSchemas": ["hr.*"],
+      "deniedColumns": { "public.users": ["password_hash", "ssn"] },
+      "auditLevel": "verbose"
+    },
+    {
+      "name": "dev",
+      "server": "localhost",
+      "database": "app_dev",
+      "username": "dev",
+      "password": "${secret:DEV_DB_PASSWORD}",
+      "readonly": false,
+      "tier": "writer"
+    }
+  ]
+}
