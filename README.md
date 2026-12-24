@@ -6,7 +6,7 @@ This is a PostgreSQL port of [mssql-mcp-server](https://github.com/ConnorBritain
 
 ## Quick start
 
-You need Node.js 20 or later and PostgreSQL 14 or later.
+You need Node.js 20 or later and PostgreSQL 14 or later. It has been tested only on PostgreSQL 17.6. Versions 14 to 16 and 18 should work but are untested, and so are TLS connections, the real `dblink` extension and HashiCorp Vault.
 
 1. Create a role that can only read. Run this as an administrator in the target database:
 
