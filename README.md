@@ -1,5 +1,7 @@
 # PostgreSQL MCP Server
 
+[![npm](https://img.shields.io/npm/v/@mirafune/pg-mcp-server)](https://www.npmjs.com/package/@mirafune/pg-mcp-server)
+
 A [Model Context Protocol](https://modelcontextprotocol.io) server that lets AI assistants explore and query PostgreSQL. It is read-only unless you decide otherwise, and PostgreSQL itself enforces that.
 
 This is a PostgreSQL port of [mssql-mcp-server](https://github.com/ConnorBritain/mssql-mcp-server) and [mssql-mcp-core](https://github.com/ConnorBritain/mssql-mcp-core) by Connor England (MIT).
@@ -19,7 +21,18 @@ You need Node.js 20 or later and PostgreSQL 14 or later. It has been tested only
 
    `ALTER DEFAULT PRIVILEGES` covers only tables created later by the role that runs it.
 
-2. Add the server to your MCP client:
+2. Add the server to your MCP client. In Claude Code:
+
+   ```bash
+   claude mcp add postgres \
+     -e PGHOST=db.example.com \
+     -e PGDATABASE=app \
+     -e PGUSER=mcp_reader \
+     -e PGPASSWORD=choose-a-password \
+     -- npx -y @mirafune/pg-mcp-server
+   ```
+
+   In clients with a JSON config file, such as Claude Desktop:
 
    ```json
    {
@@ -40,6 +53,11 @@ You need Node.js 20 or later and PostgreSQL 14 or later. It has been tested only
 
 3. Ask the assistant to run `test_connection`. It reports the PostgreSQL version and any safety warnings.
 
+### If it does not connect
+
+- **"The server does not support SSL connections"**: the server has no TLS. Turn it on in PostgreSQL. On a trusted network or VPN you can set `PGSSLMODE=disable` instead, but then the password and data travel unencrypted.
+- **"'sslMode' must be one of"**: `prefer` and `allow` are not supported, because they can silently fall back to an unencrypted connection. Use `disable`, `require` or `verify-full`.
+
 ### Run from source
 
 ```bash
@@ -55,7 +73,7 @@ npm install
 1. Each query runs in a `READ ONLY` transaction that is never committed. PostgreSQL rejects the write, even inside a function or view.
 2. Your SQL is wrapped in `DECLARE CURSOR` and sent as one prepared statement, so only a single `SELECT` is accepted. `COMMIT; DELETE ...` fails.
 3. Each call opens its own connection and closes it. No setting or lock carries over.
-4. The role guard refuses a read-only environment whose role can act outside the transaction: superusers, roles that can become one, members of `pg_write_server_files` or `pg_execute_server_program`, and roles that can execute `dblink` or a function in an untrusted language.
+4. The role guard refuses a read-only environment whose role can act outside the transaction: superusers, roles that can become one, members of `pg_write_server_files` or `pg_execute_server_program`, and roles that can execute `dblink`, a function that writes server files, or a function in an untrusted language.
 5. Write tools are not offered when every environment is read-only.
 
 To switch the role guard off, set `READONLY_ROLE_GUARD=false`, or `"readonlyRoleGuard": false` for one environment. The other four protections stay on. An assistant cannot change this setting.
