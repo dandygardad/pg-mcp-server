@@ -59,7 +59,7 @@ Upstream also has a hole that is not ported: `run_script` trusts `"readonly": tr
    protocol. No keyword list. The row limit is the `FETCH` count.
 4. **No state survives.** Every operation opens its own connection and closes it. There is no pool.
 5. **Role guard, fail closed.** Refuse a read-only environment whose role can act outside
-   the transaction: superuser, member of `pg_write_server_files` or
+   the transaction: superuser, able to become one, member of `pg_write_server_files` or
    `pg_execute_server_program`, or able to execute a `dblink*` function or a function in an
    untrusted language. The owner can switch this guard off with `READONLY_ROLE_GUARD=false`
    or `"readonlyRoleGuard": false` per environment. It is on by default, is not a tool

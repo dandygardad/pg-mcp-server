@@ -55,7 +55,7 @@ npm install
 1. Each query runs in a `READ ONLY` transaction that is never committed. PostgreSQL rejects the write, even inside a function or view.
 2. Your SQL is wrapped in `DECLARE CURSOR` and sent as one prepared statement, so only a single `SELECT` is accepted. `COMMIT; DELETE ...` fails.
 3. Each call opens its own connection and closes it. No setting or lock carries over.
-4. The role guard refuses a read-only environment whose role can act outside the transaction: superusers, members of `pg_write_server_files` or `pg_execute_server_program`, and roles that can execute `dblink` or a function in an untrusted language.
+4. The role guard refuses a read-only environment whose role can act outside the transaction: superusers, roles that can become one, members of `pg_write_server_files` or `pg_execute_server_program`, and roles that can execute `dblink` or a function in an untrusted language.
 5. Write tools are not offered when every environment is read-only.
 
 To switch the role guard off, set `READONLY_ROLE_GUARD=false`, or `"readonlyRoleGuard": false` for one environment. The other four protections stay on. An assistant cannot change this setting.
@@ -126,11 +126,12 @@ Copy `examples/environments.json.example` and point `ENVIRONMENTS_CONFIG_PATH` a
 
 Schema and column policies on free-form SQL use the tables in PostgreSQL's own plan, so subqueries, CTEs and views are covered. While a policy is active:
 
-- Queries that mention a user-defined or extension function are refused, because the plan does not show what it reads. So are built-ins that run SQL text, such as `query_to_xml`, and `pg_stats`, which holds sample values.
+- Queries that mention a user-defined or extension function are refused, directly or inside a view, because the plan does not show what it reads. The same goes for operators, casts and domains backed by such functions, for built-ins that run SQL text, such as `query_to_xml`, and for `pg_stats`, which holds sample values.
+- A query is also refused when a name in it, such as an alias, happens to match one of those functions.
 - Writes must target the table itself, not a view or a single partition.
 - Some harmless queries on a table with a column policy are refused, such as `count(*)`.
 
-Custom operators and views that call functions are not checked. For data that must stay private, `GRANT` only what the role may see.
+**These policies are an extra layer, not the main lock.** They judge SQL from the outside, and materialized views or copies of a table have names of their own. For data that must stay private, `GRANT` only what the role may see.
 
 ### Secrets
 

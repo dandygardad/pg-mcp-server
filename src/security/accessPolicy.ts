@@ -56,27 +56,66 @@ const OPAQUE_BUILTINS = /^((query|cursor|table|schema|database)_to_xml.*|ts_stat
 // These hold samples of the data in other tables. The pg_stats view reads them.
 const STATISTICS = ["pg_statistic", "pg_statistic_ext_data"];
 
-/** Refuses functions that may read tables the plan does not show. Any mention of the name counts. */
-async function assertNoOpaqueFunctions(q: Query, texts: string[]): Promise<void> {
-  const all = texts.join("\n");
+/** Every name a piece of SQL could refer to, spelled the way PostgreSQL would look it up. */
+function namesIn(sql: string): string[] {
+  // Words are collected even inside quotes, and quoted names from every quote on, so a stray quote hides nothing.
+  const words = sql.match(/[A-Za-z_\u0080-\u{10ffff}][\w$\u0080-\u{10ffff}]*/gu) ?? [];
+  const quoted = [...sql.matchAll(/(?="((?:[^"]|"")+)")/g)].map((match) => match[1].replace(/""/g, '"'));
+  // Only ASCII letters are folded, as in lower(... COLLATE "C") below. PostgreSQL cuts names at 63 bytes.
+  const fold = (name: string) => Buffer.from(name.replace(/[A-Z]/g, (c) => c.toLowerCase())).subarray(0, 63).toString().replace(/\ufffd$/, "");
+  return [...new Set([...words, ...quoted].map(fold))];
+}
+
+// User-defined code that SQL text can reach by function name, operator, cast or domain check.
+const USER_CODE = `
+  WITH code AS (
+    SELECT p.oid, p.proname, l.lanname NOT IN ('internal', 'c') AS scripted
+    FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace JOIN pg_catalog.pg_language l ON l.oid = p.prolang
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND p.prorettype <> 'pg_catalog.trigger'::pg_catalog.regtype
+  )
+  SELECT 'Function ' || proname AS what FROM code WHERE pg_catalog.lower(proname::text COLLATE "C") = ANY($1)
+  UNION ALL
+  SELECT 'Operator ' || o.oprname FROM pg_catalog.pg_operator o JOIN code ON code.oid = o.oprcode AND code.scripted
+  WHERE pg_catalog.strpos($2, o.oprname::text) > 0
+  UNION ALL
+  -- An implicit cast leaves no trace in the SQL or in the plan, so its existence is enough.
+  SELECT 'The cast function ' || code.proname FROM pg_catalog.pg_cast c JOIN code ON code.oid = c.castfunc AND code.scripted
+  JOIN pg_catalog.pg_type t ON t.oid IN (c.castsource, c.casttarget)
+  WHERE c.castcontext = 'i' OR pg_catalog.lower(t.typname::text COLLATE "C") = ANY($1)
+  UNION ALL
+  SELECT 'Domain ' || t.typname FROM pg_catalog.pg_type t JOIN pg_catalog.pg_constraint con ON con.contypid = t.oid
+  JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_constraint'::pg_catalog.regclass AND d.objid = con.oid AND d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+  JOIN code ON code.oid = d.refobjid WHERE pg_catalog.lower(t.typname::text COLLATE "C") = ANY($1)
+  LIMIT 1`;
+
+/**
+ * Refuses code that may read tables the plan does not show. Any mention of a name counts.
+ * Must run before the SQL is planned: planning already calls IMMUTABLE functions, and their errors can quote data.
+ */
+export async function assertNoHiddenReads(policy: AccessPolicy, q: Query, sql: string): Promise<void> {
+  if (!hasPolicy(policy)) return;
   const refuse = (what: string) => {
     throw new ToolError("FUNCTION_ACCESS_DENIED", `${what} cannot be used while an access policy is active, because it may read tables the policy cannot check.`);
   };
-  if (/u&"/i.test(all)) refuse('The U&"" notation');
-  // Words are collected even inside quotes, and quoted names from every quote on, so a stray quote hides nothing.
-  const words = all.match(/[\p{L}_][\p{L}\p{N}_$]*/gu) ?? [];
-  const quoted = [...all.matchAll(/(?="((?:[^"]|"")+)")/g)].map((match) => match[1].replace(/""/g, '"'));
-  // PostgreSQL cuts names at 63 bytes, so a longer spelling still reaches the function.
-  const names = [...new Set([...words, ...quoted].map((name) => Buffer.from(name.toLowerCase()).subarray(0, 63).toString()))];
-  const builtin = names.find((name) => OPAQUE_BUILTINS.test(name));
-  if (builtin) refuse(`Function '${builtin}'`);
-  const { rows } = await q(
-    `SELECT p.proname AS name FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND p.prorettype <> 'pg_catalog.trigger'::pg_catalog.regtype
-       AND pg_catalog.lower(p.proname) = ANY($1) LIMIT 1`,
-    [names],
-  );
-  if (rows.length > 0) refuse(`Function '${rows[0].name}'`);
+  const seenViews: string[] = [];
+  let text = sql;
+  while (text) {
+    if (/u&"/i.test(text)) refuse('The U&"" notation');
+    const names = namesIn(text);
+    const builtin = names.find((name) => OPAQUE_BUILTINS.test(name));
+    if (builtin) refuse(`Function ${builtin}`);
+    const code = await q(USER_CODE, [names, text]);
+    if (code.rows.length > 0) refuse(code.rows[0].what);
+    // Views can call functions too, so their definitions are checked the same way.
+    const views = await q(
+      `SELECT c.oid::text AS id, pg_catalog.pg_get_viewdef(c.oid) AS definition FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+       WHERE c.relkind = 'v' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND c.oid::text <> ALL($2)
+         AND pg_catalog.lower(c.relname::text COLLATE "C") = ANY($1)`,
+      [names, seenViews],
+    );
+    seenViews.push(...views.rows.map((view) => view.id));
+    text = views.rows.map((view) => view.definition).join("\n");
+  }
 }
 
 /**
@@ -108,9 +147,8 @@ export async function assertSqlAllowed(policy: AccessPolicy, q: Query, sql: stri
       Object.values(plan).forEach(visit);
     }
   };
+  await assertNoHiddenReads(policy, q, sql);
   visit(await queryPlan(q, sql, params));
-  // The SQL text is searched too, because planning can replace a function call by its result.
-  await assertNoOpaqueFunctions(q, [sql, ...expressions]);
   if (tables.some((t) => t.schema === "pg_catalog" && STATISTICS.includes(t.table))) {
     throw new ToolError("SCHEMA_ACCESS_DENIED", "Column statistics contain sample values, so they are blocked while an access policy is active.");
   }

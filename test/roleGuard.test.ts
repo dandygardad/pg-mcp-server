@@ -38,3 +38,14 @@ it("accepts the role once EXECUTE is revoked", async () => {
 it("does not apply to a writable environment", async () => {
   expect((await owner.select("SELECT 1 AS n", [], 1)).rows).toEqual([{ n: 1 }]);
 });
+
+it("an implicit cast that runs user code blocks queries under a policy", async () => {
+  await exec(
+    `CREATE TYPE ${s}.quiet AS (a int)`,
+    `CREATE FUNCTION ${s}.quiet_read(${s}.quiet) RETURNS text LANGUAGE plpgsql STABLE AS $$ BEGIN RETURN 'x'; END $$`,
+    `CREATE CAST (${s}.quiet AS text) WITH FUNCTION ${s}.quiet_read(${s}.quiet) AS IMPLICIT`,
+  );
+  const query = { query: "SELECT 1 AS n" };
+  expect((await makeApp({ deniedSchemas: ["hr"], readonlyRoleGuard: false }).call("read_data", query)).error).toBe("FUNCTION_ACCESS_DENIED");
+  expect((await makeApp({ readonlyRoleGuard: false }).call("read_data", query)).success).toBe(true);
+});

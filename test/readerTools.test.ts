@@ -27,6 +27,15 @@ beforeAll(async () => {
     `CREATE FUNCTION ${s}.count_customers() RETURNS bigint LANGUAGE plpgsql STABLE AS $$ BEGIN RETURN (SELECT count(*) FROM ${s}.customers); END $$`,
     `CREATE FUNCTION ${s}.peek() RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN (SELECT max(ssn) FROM ${s}.customers); END $$`,
     `CREATE FUNCTION ${s}.${LONG_NAME}() RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN (SELECT max(ssn) FROM ${s}.customers); END $$`,
+    ...['"\u212Aelvin"()', '"em😀ji"()', "op_read(int, int)"].map((f) => `CREATE FUNCTION ${s}.${f} RETURNS text LANGUAGE plpgsql STABLE AS $$ BEGIN RETURN (SELECT max(ssn) FROM ${s}.customers); END $$`),
+    `CREATE OPERATOR ${s}.<<<< (LEFTARG = int, RIGHTARG = int, FUNCTION = ${s}.op_read)`,
+    `CREATE TYPE ${s}.wrapped AS (a int)`,
+    `CREATE FUNCTION ${s}.cast_read(${s}.wrapped) RETURNS text LANGUAGE plpgsql STABLE AS $$ BEGIN RETURN (SELECT max(ssn) FROM ${s}.customers); END $$`,
+    `CREATE CAST (${s}.wrapped AS text) WITH FUNCTION ${s}.cast_read(${s}.wrapped)`,
+    `CREATE FUNCTION ${s}.domain_read(text) RETURNS boolean LANGUAGE plpgsql STABLE AS $$ BEGIN RAISE EXCEPTION '%', (SELECT max(ssn) FROM ${s}.customers); END $$`,
+    `CREATE DOMAIN ${s}.checked AS text CHECK (${s}.domain_read(VALUE))`,
+    `CREATE VIEW ${s}.lazy_view AS SELECT 1 AS n, CASE WHEN false THEN ${s}.peek() END AS v`,
+    `CREATE VIEW ${s}.outer_view AS SELECT v FROM ${s}.lazy_view`,
     `CREATE FUNCTION ${s}.touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$`,
     `CREATE TRIGGER customers_touch BEFORE UPDATE ON ${s}.customers FOR EACH ROW EXECUTE FUNCTION ${s}.touch()`,
     `GRANT SELECT ON ALL TABLES IN SCHEMA ${s} TO ${roUser}`,
@@ -159,12 +168,22 @@ describe.concurrent("access policies on free-form SQL", () => {
     ["query_to_xml between stray quotes", `SELECT '"', query_to_xml('SELECT * FROM ${s}.secret_pay', true, true, ''), '"'`],
     ["a folded function between stray quotes", `SELECT '"', ${s}.peek(), '"'`],
     ["a name PostgreSQL shortens", `SELECT ${s}.${LONG_NAME}_extra()`],
+    ["an error raised while planning", `SELECT ${s}.peek()::int`],
+    ["a name with a Unicode look-alike", `SELECT ${s}."\u212Aelvin"()`],
+    ["a name with an emoji", `SELECT ${s}.em😀ji()`],
+    ["a user operator", `SELECT 1 OPERATOR(${s}.<<<<) 2`],
+    ["a user cast", `SELECT ROW(1)::${s}.wrapped::text`],
+    ["a domain check", `SELECT 'x'::${s}.checked`],
+    ["a view", `SELECT * FROM ${s}.lazy_view`],
+    ["a view on a view", `SELECT * FROM ${s}.outer_view`],
     ["table_to_xml", `SELECT table_to_xml('${s}.customers', true, true, '')`],
     ["ts_stat", `SELECT * FROM ts_stat('SELECT to_tsvector(ssn) FROM ${s}.customers')`],
     ["an escaped name", `SELECT ${s}.U&"p\\0065ek"()`],
   ])("blocks reads hidden in %s", async (_how, query) => {
-    expect((await blocked(query, noSsn)).error).toBe("FUNCTION_ACCESS_DENIED");
-    expect((await blocked(query, noPay)).error).toBe("FUNCTION_ACCESS_DENIED");
+    for (const result of [await blocked(query, noSsn), await blocked(query, noPay), await blocked(query, noSsn, "explain_query")]) {
+      expect(result.error).toBe("FUNCTION_ACCESS_DENIED");
+      expect(JSON.stringify(result)).not.toContain("ssn-");
+    }
   });
   it("blocks sample values in pg_stats", async () => {
     expect((await blocked(`SELECT most_common_vals, histogram_bounds FROM pg_stats WHERE tablename = 'customers'`, noSsn)).error).toBe("SCHEMA_ACCESS_DENIED");

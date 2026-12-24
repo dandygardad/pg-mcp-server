@@ -1,6 +1,6 @@
 import type { Query } from "../db/Db.js";
 import { ToolError } from "../errors.js";
-import { assertColumnsAllowed, assertDirectTarget, filterRow } from "../security/accessPolicy.js";
+import { assertColumnsAllowed, assertDirectTarget, assertNoHiddenReads, filterRow, hasPolicy } from "../security/accessPolicy.js";
 import { assertSafeTypeSpec, parseName, quoteIdent } from "../security/sqlIdentifier.js";
 import { buildWhereClause, SUPPORTED_OPERATORS } from "../security/whereFilter.js";
 import { clamp, flag, number, resolveTable, schema, TABLE, text, type McpTool, type TableTarget, type ToolContext, type ToolResult } from "./tool.js";
@@ -166,6 +166,20 @@ const deleteData: McpTool = {
   },
 };
 
+/** A foreign key reveals which values exist in the table it points to, so that table must be permitted. */
+function assertReferencesAllowed(ctx: ToolContext, type: string): void {
+  const count = type.match(/references/gi)?.length ?? 0;
+  if (count === 0 || !hasPolicy(ctx.env)) return;
+  const NAME = '("(?:[^"]|"")+"|[A-Za-z_]\\w*)';
+  const found = [...type.matchAll(new RegExp(`\\breferences\\s+${NAME}\\.${NAME}(?:\\s*\\(\\s*${NAME}\\s*\\))?`, "gi"))];
+  if (found.length !== count) throw new ToolError("INVALID_REQUEST", "While an access policy is active, write foreign keys as REFERENCES schema.table (column).");
+  const fold = (name: string) => (name.startsWith('"') ? name : name.toLowerCase());
+  for (const [, schemaName, table, column] of found) {
+    const target = resolveTable(ctx, `${fold(schemaName)}.${fold(table)}`);
+    if (column) assertColumnsAllowed(ctx.env, target.ref, parseName(fold(column)));
+  }
+}
+
 const createTable: McpTool = {
   name: "create_table",
   description: "Creates a table.",
@@ -186,7 +200,9 @@ const createTable: McpTool = {
     const target = resolveTable(ctx, tableName);
     if (!Array.isArray(columns) || columns.length === 0) throw new ToolError("INVALID_REQUEST", "'columns' must be a non-empty array.");
     const definitions = columns.map((column) => `${quoteIdent(parseName(column?.name)[0])} ${assertSafeTypeSpec(column.type)}`).join(", ");
+    for (const column of columns) assertReferencesAllowed(ctx, column.type);
     return write(ctx, async (q) => {
+      await assertNoHiddenReads(ctx.env, q, columns.map((column) => column.type).join("\n"));
       await q(`CREATE TABLE ${target.sql} (${definitions})`);
       return { success: true, message: `Created table ${target.ref}.` };
     });

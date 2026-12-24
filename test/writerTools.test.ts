@@ -102,6 +102,19 @@ it("writes cannot go around a policy through a view or partition", async () => {
   expect((await call("insert_data", { tableName: `${s}.items_view`, data: { id: 9 } })).success).toBe(true);
 });
 
+it("create_table cannot go around a policy", async () => {
+  await exec(`CREATE TABLE ${s}.hidden (id int PRIMARY KEY, code text UNIQUE)`, `CREATE TABLE ${s}."Open" (id int PRIMARY KEY, code text UNIQUE)`);
+  const policed = makeApp({ readonly: false, deniedSchemas: [`${s}.hidden`], deniedColumns: { [`${s}.Open`]: ["code"] } });
+  const create = async (type: string) => (await policed.call("create_table", { tableName: `${s}.trap`, columns: [{ name: "x", type }] })).error;
+  expect(await create(`text DEFAULT query_to_xml('SELECT * FROM ${s}.hidden', true, true, '')::text`)).toBe("FUNCTION_ACCESS_DENIED");
+  expect(await create(`int REFERENCES ${s}.hidden(id)`)).toBe("SCHEMA_ACCESS_DENIED");
+  expect(await create(`int REFERENCES ${s}.HIDDEN`)).toBe("SCHEMA_ACCESS_DENIED");
+  expect(await create(`int CHECK (x > 0) references "${s}"."hidden" ( id )`)).toBe("SCHEMA_ACCESS_DENIED");
+  expect(await create("int REFERENCES hidden")).toBe("INVALID_REQUEST");
+  expect(await create(`text REFERENCES ${s}."Open" (code)`)).toBe("COLUMN_ACCESS_DENIED");
+  expect(await create(`int DEFAULT 1 REFERENCES ${s}."Open" (id)`)).toBeUndefined();
+});
+
 describe("injection attempts change nothing", () => {
   const evil = `x"; DROP TABLE ${T}; --`;
   it.each([
