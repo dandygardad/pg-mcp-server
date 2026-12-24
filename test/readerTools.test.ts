@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ScriptManager } from "../src/config/ScriptManager.js";
 import { createSchema, dropSchema, exec, makeApp, owner, readerLogin, roUser, schema as s } from "./live.js";
 
+const LONG_NAME = "f".repeat(63);
 const app = makeApp(readerLogin);
 const call = (name: string, args?: Record<string, unknown>): Promise<any> => app.call(name, args);
 
@@ -25,6 +26,7 @@ beforeAll(async () => {
     `CREATE TABLE ${s}.empty_table (id int, note text)`,
     `CREATE FUNCTION ${s}.count_customers() RETURNS bigint LANGUAGE plpgsql STABLE AS $$ BEGIN RETURN (SELECT count(*) FROM ${s}.customers); END $$`,
     `CREATE FUNCTION ${s}.peek() RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN (SELECT max(ssn) FROM ${s}.customers); END $$`,
+    `CREATE FUNCTION ${s}.${LONG_NAME}() RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN (SELECT max(ssn) FROM ${s}.customers); END $$`,
     `CREATE FUNCTION ${s}.touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$`,
     `CREATE TRIGGER customers_touch BEFORE UPDATE ON ${s}.customers FOR EACH ROW EXECUTE FUNCTION ${s}.touch()`,
     `GRANT SELECT ON ALL TABLES IN SCHEMA ${s} TO ${roUser}`,
@@ -154,6 +156,9 @@ describe.concurrent("access policies on free-form SQL", () => {
     ["a function the planner folds away", `SELECT ${s}.peek()`],
     ["a quoted function name", `SELECT ${s}."peek" ()`],
     ["query_to_xml", `SELECT query_to_xml('SELECT * FROM ${s}.secret_pay', true, true, '')`],
+    ["query_to_xml between stray quotes", `SELECT '"', query_to_xml('SELECT * FROM ${s}.secret_pay', true, true, ''), '"'`],
+    ["a folded function between stray quotes", `SELECT '"', ${s}.peek(), '"'`],
+    ["a name PostgreSQL shortens", `SELECT ${s}.${LONG_NAME}_extra()`],
     ["table_to_xml", `SELECT table_to_xml('${s}.customers', true, true, '')`],
     ["ts_stat", `SELECT * FROM ts_stat('SELECT to_tsvector(ssn) FROM ${s}.customers')`],
     ["an escaped name", `SELECT ${s}.U&"p\\0065ek"()`],

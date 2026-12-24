@@ -63,7 +63,11 @@ async function assertNoOpaqueFunctions(q: Query, texts: string[]): Promise<void>
     throw new ToolError("FUNCTION_ACCESS_DENIED", `${what} cannot be used while an access policy is active, because it may read tables the policy cannot check.`);
   };
   if (/u&"/i.test(all)) refuse('The U&"" notation');
-  const names = [...new Set((all.match(/[\p{L}_][\p{L}\p{N}_$]*|"(?:[^"]|"")+"/gu) ?? []).map((n) => n.replace(/^"|"$/g, "").replace(/""/g, '"').toLowerCase()))];
+  // Words are collected even inside quotes, and quoted names from every quote on, so a stray quote hides nothing.
+  const words = all.match(/[\p{L}_][\p{L}\p{N}_$]*/gu) ?? [];
+  const quoted = [...all.matchAll(/(?="((?:[^"]|"")+)")/g)].map((match) => match[1].replace(/""/g, '"'));
+  // PostgreSQL cuts names at 63 bytes, so a longer spelling still reaches the function.
+  const names = [...new Set([...words, ...quoted].map((name) => Buffer.from(name.toLowerCase()).subarray(0, 63).toString()))];
   const builtin = names.find((name) => OPAQUE_BUILTINS.test(name));
   if (builtin) refuse(`Function '${builtin}'`);
   const { rows } = await q(

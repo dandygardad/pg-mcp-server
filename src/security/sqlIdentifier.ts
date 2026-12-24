@@ -27,9 +27,12 @@ export function assertSafeTypeSpec(raw: unknown): string {
   if (typeof raw !== "string" || !raw.trim() || /;|--|\/\*|\*\//.test(raw)) {
     throw new ToolError("INVALID_REQUEST", "A column type must be non-empty text without ';' or comments.");
   }
+  if (/[\\$]|u&/i.test(raw)) throw new ToolError("INVALID_REQUEST", "A column type must not contain backslashes, '$' or U& escapes.");
+  const unquoted = raw.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"/g, " ");
+  if (/['"]/.test(unquoted)) throw new ToolError("INVALID_REQUEST", "A column type has an unmatched quote.");
   // An unmatched ")" would end the column list and let the text add table options.
   let depth = 0;
-  for (const char of raw) {
+  for (const char of unquoted) {
     if (char === "(") depth++;
     if (char === ")" && --depth < 0) break;
   }
