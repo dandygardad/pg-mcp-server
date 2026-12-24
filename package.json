@@ -1,5 +1,5 @@
 {
-  "name": "@dandygardad/pg-mcp-server",
+  "name": "@mirafune/pg-mcp-server",
   "version": "0.1.0",
   "description": "Model Context Protocol (MCP) server for PostgreSQL",
   "license": "MIT",

@@ -26,7 +26,7 @@ You need Node.js 20 or later and PostgreSQL 14 or later. It has been tested only
      "mcpServers": {
        "postgres": {
          "command": "npx",
-         "args": ["-y", "@dandygardad/pg-mcp-server"],
+         "args": ["-y", "@mirafune/pg-mcp-server"],
          "env": {
            "PGHOST": "db.example.com",
            "PGDATABASE": "app",
