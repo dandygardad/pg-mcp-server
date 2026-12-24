@@ -27,5 +27,12 @@ export function assertSafeTypeSpec(raw: unknown): string {
   if (typeof raw !== "string" || !raw.trim() || /;|--|\/\*|\*\//.test(raw)) {
     throw new ToolError("INVALID_REQUEST", "A column type must be non-empty text without ';' or comments.");
   }
+  // An unmatched ")" would end the column list and let the text add table options.
+  let depth = 0;
+  for (const char of raw) {
+    if (char === "(") depth++;
+    if (char === ")" && --depth < 0) break;
+  }
+  if (depth !== 0) throw new ToolError("INVALID_REQUEST", "A column type must have matching parentheses.");
   return raw.trim();
 }

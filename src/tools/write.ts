@@ -1,6 +1,6 @@
 import type { Query } from "../db/Db.js";
 import { ToolError } from "../errors.js";
-import { assertColumnsAllowed, filterRow } from "../security/accessPolicy.js";
+import { assertColumnsAllowed, assertDirectTarget, filterRow } from "../security/accessPolicy.js";
 import { assertSafeTypeSpec, parseName, quoteIdent } from "../security/sqlIdentifier.js";
 import { buildWhereClause, SUPPORTED_OPERATORS } from "../security/whereFilter.js";
 import { clamp, flag, number, resolveTable, schema, TABLE, text, type McpTool, type TableTarget, type ToolContext, type ToolResult } from "./tool.js";
@@ -60,8 +60,10 @@ function buildInsert(ctx: ToolContext, tableName: unknown, data: unknown): Chang
   const names = columns.map(quoteIdent).join(", ");
   return {
     target,
-    run: async (q) =>
-      (await q(`INSERT INTO ${target.sql} (${names}) SELECT ${names} FROM jsonb_populate_recordset(NULL::${target.sql}, $1::jsonb)`, [JSON.stringify(records)])).rowCount,
+    run: async (q) => {
+      await assertDirectTarget(ctx.env, q, target.schema, target.table);
+      return (await q(`INSERT INTO ${target.sql} (${names}) SELECT ${names} FROM jsonb_populate_recordset(NULL::${target.sql}, $1::jsonb)`, [JSON.stringify(records)])).rowCount;
+    },
   };
 }
 
@@ -88,7 +90,10 @@ function buildRowChange(ctx: ToolContext, tableName: unknown, filters: any, matc
   assertColumnsAllowed(ctx.env, target.ref, columns);
   return {
     target,
-    run: async (q) => (await q(sql, changeParams)).rowCount,
+    run: async (q) => {
+      await assertDirectTarget(ctx.env, q, target.schema, target.table);
+      return (await q(sql, changeParams)).rowCount;
+    },
     count: async (q) => (await q(`SELECT count(*)::float8 AS n FROM ${target.sql} WHERE ${where}`, params)).rows[0].n,
     preview: async (q) => (await q(`SELECT * FROM ${target.sql} WHERE ${where} LIMIT 10`, params)).rows.map((row) => filterRow(ctx.env, target.ref, row)),
   };
@@ -98,6 +103,7 @@ function changeRows(ctx: ToolContext, change: RowChange, verb: "update" | "delet
   const limit = clamp(maxRows, 1000, Number.MAX_SAFE_INTEGER);
   const confirmArgument = verb === "update" ? "confirmUpdate" : "confirmDelete";
   return write(ctx, async (q) => {
+    await assertDirectTarget(ctx.env, q, change.target.schema, change.target.table);
     const affectedRows = await change.count(q);
     if (affectedRows === 0) return { success: false, error: "NO_ROWS_MATCHED", message: "No rows match the filters. Nothing was changed.", affectedRows };
     if (affectedRows > limit) {
@@ -209,6 +215,7 @@ const createIndex: McpTool = {
     const name = parseName(indexName);
     if (name.length !== 1) throw new ToolError("INVALID_REQUEST", "An index is created in the schema of its table, so give its name without a schema.");
     return write(ctx, async (q) => {
+      await assertDirectTarget(ctx.env, q, target.schema, target.table);
       await q(`CREATE ${isUnique === true ? "UNIQUE " : ""}INDEX ${quoteIdent(name[0])} ON ${target.sql} (${columns.map(quoteIdent).join(", ")})`);
       return { success: true, message: `Created index ${name[0]} on ${target.ref}.` };
     });
@@ -227,6 +234,7 @@ const dropTable: McpTool = {
       return { success: false, error: "CONFIRMATION_REQUIRED", message: `This will permanently drop ${target.ref} and its data. Call again with confirm: true.` };
     }
     return write(ctx, async (q) => {
+      await assertDirectTarget(ctx.env, q, target.schema, target.table);
       await q(`DROP TABLE ${target.sql}`);
       return { success: true, message: `Dropped table ${target.ref}.` };
     });
@@ -268,7 +276,7 @@ const executeTransaction: McpTool = {
       const results = [];
       for (const [i, change] of changes.entries()) {
         const rowsAffected = await change.run(q).catch((error) => {
-          throw new ToolError("OPERATION_FAILED", `Operation ${i + 1} (${operations[i].type} on ${change.target.ref}) failed: ${error.message}. Nothing was applied.`);
+          throw new ToolError("OPERATION_FAILED", `Operation ${i + 1} (${operations[i].type} on ${change.target.ref}) failed: ${error.message} Nothing was applied.`);
         });
         results.push({ type: operations[i].type, table: change.target.ref, rowsAffected });
       }

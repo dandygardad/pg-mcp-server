@@ -124,7 +124,13 @@ Copy `examples/environments.json.example` and point `ENVIRONMENTS_CONFIG_PATH` a
 | `auditLevel` | `none`, `basic` (default) or `verbose`, which also logs arguments and results |
 | `auditSinks` | Replaces the global sinks for this environment |
 
-Schema and column policies on free-form SQL use the tables in PostgreSQL's own plan, so subqueries, CTEs and views are covered. SQL text run inside a function is not. For data that must stay private, `GRANT` only what the role may see. Some harmless queries on a table with a column policy are refused, such as `count(*)`.
+Schema and column policies on free-form SQL use the tables in PostgreSQL's own plan, so subqueries, CTEs and views are covered. While a policy is active:
+
+- Queries that mention a user-defined or extension function are refused, because the plan does not show what it reads. So are built-ins that run SQL text, such as `query_to_xml`, and `pg_stats`, which holds sample values.
+- Writes must target the table itself, not a view or a single partition.
+- Some harmless queries on a table with a column policy are refused, such as `count(*)`.
+
+Custom operators and views that call functions are not checked. For data that must stay private, `GRANT` only what the role may see.
 
 ### Secrets
 

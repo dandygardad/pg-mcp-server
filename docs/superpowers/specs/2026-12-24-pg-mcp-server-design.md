@@ -93,8 +93,8 @@ elsewhere, so an unencrypted remote connection has to be chosen explicitly.
 
 - Schema and column policies on free-form SQL read the tables from PostgreSQL's own plan
   (`EXPLAIN VERBOSE`), not from upstream's parser, which misses subqueries. Views, CTEs and
-  subqueries are covered. SQL text run inside a function is not, so the README says that
-  `GRANT`s are the stronger control. Some harmless queries on a table with a column policy
+  subqueries are covered. User-defined functions, built-ins that run SQL text and column
+  statistics are refused while a policy is active. `GRANT`s remain the stronger control. Some harmless queries on a table with a column policy
   are refused, such as `count(*)`.
 - Write tools are hidden when every environment is read-only.
 - `drop_table` needs `confirm: true`.

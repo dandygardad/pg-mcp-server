@@ -24,6 +24,7 @@ beforeAll(async () => {
     `CREATE TABLE ${s}.log_2026 PARTITION OF ${s}.secret_log FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')`,
     `CREATE TABLE ${s}.empty_table (id int, note text)`,
     `CREATE FUNCTION ${s}.count_customers() RETURNS bigint LANGUAGE plpgsql STABLE AS $$ BEGIN RETURN (SELECT count(*) FROM ${s}.customers); END $$`,
+    `CREATE FUNCTION ${s}.peek() RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN RETURN (SELECT max(ssn) FROM ${s}.customers); END $$`,
     `CREATE FUNCTION ${s}.touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$`,
     `CREATE TRIGGER customers_touch BEFORE UPDATE ON ${s}.customers FOR EACH ROW EXECUTE FUNCTION ${s}.touch()`,
     `GRANT SELECT ON ALL TABLES IN SCHEMA ${s} TO ${roUser}`,
@@ -147,6 +148,30 @@ describe.concurrent("access policies on free-form SQL", () => {
   ])("blocks a denied column %s", async (_how, query) => {
     expect((await blocked(query, noSsn)).error).toBe("COLUMN_ACCESS_DENIED");
     expect((await blocked(query, { allowedColumns: { [`${s}.customers`]: ["id", "name", "joined"] } })).error).toBe("COLUMN_ACCESS_DENIED");
+  });
+  it.each([
+    ["a user function", `SELECT ${s}.count_customers()`],
+    ["a function the planner folds away", `SELECT ${s}.peek()`],
+    ["a quoted function name", `SELECT ${s}."peek" ()`],
+    ["query_to_xml", `SELECT query_to_xml('SELECT * FROM ${s}.secret_pay', true, true, '')`],
+    ["table_to_xml", `SELECT table_to_xml('${s}.customers', true, true, '')`],
+    ["ts_stat", `SELECT * FROM ts_stat('SELECT to_tsvector(ssn) FROM ${s}.customers')`],
+    ["an escaped name", `SELECT ${s}.U&"p\\0065ek"()`],
+  ])("blocks reads hidden in %s", async (_how, query) => {
+    expect((await blocked(query, noSsn)).error).toBe("FUNCTION_ACCESS_DENIED");
+    expect((await blocked(query, noPay)).error).toBe("FUNCTION_ACCESS_DENIED");
+  });
+  it("blocks sample values in pg_stats", async () => {
+    expect((await blocked(`SELECT most_common_vals, histogram_bounds FROM pg_stats WHERE tablename = 'customers'`, noSsn)).error).toBe("SCHEMA_ACCESS_DENIED");
+  });
+  it("still allows ordinary built-in functions", async () => {
+    expect((await blocked(`SELECT upper(name) AS n, now() IS NOT NULL AS t FROM ${s}.customers WHERE id = 1`, noSsn)).data).toEqual([{ n: "C1", t: true }]);
+  });
+  it("profile_table cannot go around a policy through a view or partition", async () => {
+    const profile = async (tableName: string, policy: object) => (await makeApp({ ...readerLogin, ...policy }).call("profile_table", { tableName: `${s}.${tableName}`, includeSamples: true })).error;
+    expect(await profile("pay_view", noPay)).toBe("SCHEMA_ACCESS_DENIED");
+    expect(await profile("log_2026", noPay)).toBe("SCHEMA_ACCESS_DENIED");
+    expect(await profile("customer_view", noSsn)).toBe("COLUMN_ACCESS_DENIED");
   });
   it("allows permitted columns", async () => {
     expect((await blocked(`SELECT id, name FROM ${s}.customers WHERE name = 'c1' ORDER BY joined`, noSsn)).data).toEqual([{ id: 1, name: "c1" }]);

@@ -1,5 +1,5 @@
 import { ToolError } from "../errors.js";
-import { isColumnAllowed } from "../security/accessPolicy.js";
+import { assertSqlAllowed, isColumnAllowed } from "../security/accessPolicy.js";
 import { quoteIdent } from "../security/sqlIdentifier.js";
 import { clamp, flag, number, resolveTable, schema, TABLE, text, type McpTool } from "./tool.js";
 
@@ -48,6 +48,9 @@ const profileTable: McpTool = {
       const wanted: string[] | undefined = args.columnsToProfile?.length ? args.columnsToProfile : undefined;
       const columns = meta.rows.filter((c) => (!wanted || wanted.includes(c.name)) && isColumnAllowed(ctx.env, target.ref, c.name));
       if (columns.length === 0) throw new ToolError("NO_COLUMNS", `No permitted column of '${target.ref}' matches the request.`);
+
+      // The target can be a view or a partition, so check what it really reads.
+      await assertSqlAllowed(ctx.env, q, `SELECT ${columns.map((c) => quoteIdent(c.name)).join(", ")} FROM ${target.sql}`, []);
 
       const rowCount: number = (await q(`SELECT count(*)::float8 AS n FROM ${target.sql}`)).rows[0].n;
       const percent = (n: number) => (rowCount ? Number(((n / rowCount) * 100).toFixed(2)) : 0);

@@ -82,6 +82,26 @@ describe("update_data and delete_data", () => {
   });
 });
 
+it("writes cannot go around a policy through a view or partition", async () => {
+  await exec(
+    `CREATE VIEW ${s}.items_view AS SELECT * FROM ${T}`,
+    `CREATE TABLE ${s}.parted (id int) PARTITION BY LIST (id)`,
+    `CREATE TABLE ${s}.part_1 PARTITION OF ${s}.parted FOR VALUES IN (1)`,
+  );
+  const policed = makeApp({ readonly: false, deniedSchemas: [T, `${s}.parted`] });
+  const attempts: [string, Record<string, unknown>][] = [
+    ["insert_data", { tableName: `${s}.items_view`, data: { id: 9 } }],
+    ["update_data", { tableName: `${s}.items_view`, updates: { name: "x" }, filters: byId(1), confirmUpdate: true }],
+    ["delete_data", { tableName: `${s}.items_view`, filters: byId(1) }],
+    ["insert_data", { tableName: `${s}.part_1`, data: { id: 1 } }],
+    ["drop_table", { tableName: `${s}.part_1`, confirm: true }],
+  ];
+  for (const [name, args] of attempts) expect((await policed.call(name, args)).error).toBe("SCHEMA_ACCESS_DENIED");
+  expect(await rows()).toEqual(start);
+  // Without a policy, writing through a view stays possible.
+  expect((await call("insert_data", { tableName: `${s}.items_view`, data: { id: 9 } })).success).toBe(true);
+});
+
 describe("injection attempts change nothing", () => {
   const evil = `x"; DROP TABLE ${T}; --`;
   it.each([

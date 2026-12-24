@@ -90,7 +90,7 @@ describe("identifiers", () => {
   it("quotes names so they cannot break out", () => expect(quoteIdent('a" ; DROP TABLE t --')).toBe('"a"" ; DROP TABLE t --"'));
   it("refuses column types that start a new statement", () => {
     expect(assertSafeTypeSpec(" numeric(10,2) NOT NULL ")).toBe("numeric(10,2) NOT NULL");
-    for (const type of ["int; DROP TABLE t", "int -- x", "int /* x", "", 5]) expect(() => assertSafeTypeSpec(type)).toThrow();
+    for (const type of ["int; DROP TABLE t", "int -- x", "int /* x", "int) INHERITS (hr.pay", "int) TABLESPACE x", "numeric(10", "", 5]) expect(() => assertSafeTypeSpec(type)).toThrow();
   });
 });
 
