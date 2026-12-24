@@ -88,6 +88,7 @@ describe("identifiers", () => {
   });
   it.each(["", ".", "a.", ".a", "a..b", '"a', "x".repeat(64), "a\0b", 5, null])("refuses %j", (name) => expect(() => parseName(name)).toThrow());
   it("quotes names so they cannot break out", () => expect(quoteIdent('a" ; DROP TABLE t --')).toBe('"a"" ; DROP TABLE t --"'));
+  it("refuses to quote names PostgreSQL would shorten", () => expect(() => quoteIdent("x".repeat(64))).toThrow());
   it("refuses column types that start a new statement", () => {
     expect(assertSafeTypeSpec(" numeric(10,2) NOT NULL ")).toBe("numeric(10,2) NOT NULL");
     expect(assertSafeTypeSpec("text DEFAULT ':)' CHECK (length(\"a)\") > 0)")).toContain("DEFAULT ':)'");

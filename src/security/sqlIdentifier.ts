@@ -5,6 +5,7 @@ const MAX_IDENTIFIER_BYTES = 63;
 
 /** Quotes an exact name, such as one read from the catalog. */
 export function quoteIdent(name: string): string {
+  if (Buffer.byteLength(name) > MAX_IDENTIFIER_BYTES) throw new ToolError("INVALID_REQUEST", `Names must have at most ${MAX_IDENTIFIER_BYTES} bytes: ${JSON.stringify(name)}.`);
   return `"${name.replace(/"/g, '""')}"`;
 }
 

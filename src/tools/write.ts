@@ -166,17 +166,17 @@ const deleteData: McpTool = {
   },
 };
 
-/** A foreign key reveals which values exist in the table it points to, so that table must be permitted. */
+/** A foreign key reveals which values exist in the column it points to, so that column must be named and permitted. */
 function assertReferencesAllowed(ctx: ToolContext, type: string): void {
   const count = type.match(/references/gi)?.length ?? 0;
   if (count === 0 || !hasPolicy(ctx.env)) return;
   const NAME = '("(?:[^"]|"")+"|[A-Za-z_]\\w*)';
-  const found = [...type.matchAll(new RegExp(`\\breferences\\s+${NAME}\\.${NAME}(?:\\s*\\(\\s*${NAME}\\s*\\))?`, "gi"))];
+  const found = [...type.matchAll(new RegExp(`\\breferences\\s+${NAME}\\.${NAME}\\s*\\(\\s*${NAME}\\s*\\)`, "gi"))];
   if (found.length !== count) throw new ToolError("INVALID_REQUEST", "While an access policy is active, write foreign keys as REFERENCES schema.table (column).");
   const fold = (name: string) => (name.startsWith('"') ? name : name.toLowerCase());
   for (const [, schemaName, table, column] of found) {
     const target = resolveTable(ctx, `${fold(schemaName)}.${fold(table)}`);
-    if (column) assertColumnsAllowed(ctx.env, target.ref, parseName(fold(column)));
+    assertColumnsAllowed(ctx.env, target.ref, parseName(fold(column)));
   }
 }
 

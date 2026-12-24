@@ -108,9 +108,12 @@ it("create_table cannot go around a policy", async () => {
   const create = async (type: string) => (await policed.call("create_table", { tableName: `${s}.trap`, columns: [{ name: "x", type }] })).error;
   expect(await create(`text DEFAULT query_to_xml('SELECT * FROM ${s}.hidden', true, true, '')::text`)).toBe("FUNCTION_ACCESS_DENIED");
   expect(await create(`int REFERENCES ${s}.hidden(id)`)).toBe("SCHEMA_ACCESS_DENIED");
-  expect(await create(`int REFERENCES ${s}.HIDDEN`)).toBe("SCHEMA_ACCESS_DENIED");
+  expect(await create(`int REFERENCES ${s}.HIDDEN (ID)`)).toBe("SCHEMA_ACCESS_DENIED");
   expect(await create(`int CHECK (x > 0) references "${s}"."hidden" ( id )`)).toBe("SCHEMA_ACCESS_DENIED");
-  expect(await create("int REFERENCES hidden")).toBe("INVALID_REQUEST");
+  // Without a column the primary key is used, and the policy could not check it.
+  for (const target of ["hidden", "hidden (id)", `${s}.hidden`, `${s}."Open"`, `mcp_test.${s}.hidden (id)`, `${s}.hiddené (id)`]) {
+    expect(await create(`int REFERENCES ${target}`)).toBe("INVALID_REQUEST");
+  }
   expect(await create(`text REFERENCES ${s}."Open" (code)`)).toBe("COLUMN_ACCESS_DENIED");
   expect(await create(`int DEFAULT 1 REFERENCES ${s}."Open" (id)`)).toBeUndefined();
 });
