@@ -159,6 +159,70 @@ describe("AuditLogger", () => {
     expect(sink.entries[0].arguments).toEqual({ data: [{ name: "a", password: "[REDACTED]" }] });
   });
 
+  describe("redaction in verbose results and filters", () => {
+    const logged = (args: unknown, result: unknown, target = logger) => {
+      const sink = createMockSink();
+      target.configureSinks([sink], new Map());
+      target.logToolInvocation("tool", args, result, 1, { auditLevel: "verbose" });
+      return sink.entries[0];
+    };
+    const data = (rows: unknown) => logged({}, { success: true, data: rows }).result?.data;
+
+    it("hides sensitive columns in returned rows and keeps the others", () => {
+      expect(data([{ id: 1, email: "a@b.c", password: "hunter2", API_Key: "k", password_2: "x" }])).toEqual([
+        { id: 1, email: "a@b.c", password: "[REDACTED]", API_Key: "[REDACTED]", password_2: "[REDACTED]" },
+      ]);
+    });
+    it("hides them inside JSON columns", () => {
+      expect(data([{ settings: { theme: "dark", auth: { user: "u" }, list: [{ token: "t" }] } }])).toEqual([
+        { settings: { theme: "dark", auth: "[REDACTED]", list: [{ token: "[REDACTED]" }] } },
+      ]);
+    });
+    it("hides them in results that are cut to ten rows", () => {
+      const rows = Array.from({ length: 11 }, (_, id) => ({ id, secret: "hunter2" }));
+      expect(data(rows)).toEqual({ _truncated: true, _totalCount: 11, items: rows.slice(0, 10).map(({ id }) => ({ id, secret: "[REDACTED]" })) });
+    });
+    it("hides them in the text preview of a large object", () => {
+      const preview = data({ password: "hunter2", ...Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`c${i}`, "x".repeat(200)])) });
+      expect(preview._truncated).toBe(true);
+      expect(JSON.stringify(preview)).not.toContain("hunter2");
+    });
+    it("does not change the result the caller gets", () => {
+      const result = { success: true, data: [{ password: "hunter2" }] };
+      logged({}, result);
+      expect(result.data).toEqual([{ password: "hunter2" }]);
+    });
+    it("hides the value of a filter on a sensitive column only", () => {
+      const filters = [
+        { column: "api_token", operator: "=", value: "tok_1" },
+        { column: "Password", operator: "IN", value: ["a", "b"] },
+        { column: "id", operator: "=", value: 5 },
+        { column: "secret", operator: "IS NULL" },
+      ];
+      const expected = [
+        { column: "api_token", operator: "=", value: "[REDACTED]" },
+        { column: "Password", operator: "IN", value: "[REDACTED]" },
+        { column: "id", operator: "=", value: 5 },
+        { column: "secret", operator: "IS NULL" },
+      ];
+      expect(logged({ filters }, { success: true }).arguments).toEqual({ filters: expected });
+      expect(logged({ operations: [{ type: "delete", filters }] }, { success: true }).arguments).toEqual({ operations: [{ type: "delete", filters: expected }] });
+    });
+    it("keeps null, false, 0 and missing data as they are", () => {
+      expect(data([{ a: null, b: false, c: 0, d: "" }])).toEqual([{ a: null, b: false, c: 0, d: "" }]);
+      expect(data(undefined)).toBeUndefined();
+    });
+    it("AUDIT_REDACT_SENSITIVE=false logs everything", () => {
+      vi.stubEnv("AUDIT_REDACT_SENSITIVE", "false");
+      const open = new AuditLogger();
+      vi.unstubAllEnvs();
+      const filters = [{ column: "token", operator: "=", value: "t" }];
+      const entry = logged({ filters }, { success: true, data: [{ password: "hunter2" }] }, open);
+      expect(entry.arguments).toEqual({ filters });
+      expect(entry.result?.data).toEqual([{ password: "hunter2" }]);
+    });
+  });
+
   describe("flush and close", () => {
     it("flush delegates to all configured sinks", async () => {
       const sink1 = createMockSink("s1");

@@ -119,7 +119,7 @@ A SELECT-only role is a second, independent layer. Use both.
 | `DOTENV_PATH` | | File with secrets for the config file |
 | `AUDIT_LOGGING` | `true` | |
 | `AUDIT_LOG_PATH` | `~/.pg-mcp-server/audit.jsonl` | |
-| `AUDIT_REDACT_SENSITIVE` | `true` | Hide values whose name looks like a password, token or key |
+| `AUDIT_REDACT_SENSITIVE` | `true` | Hide values whose name looks like a password, token or key, in arguments, filters and results. SQL text and aliases are not checked |
 
 `require` encrypts the connection but does not check the server's certificate. `verify-full` does both.
 
