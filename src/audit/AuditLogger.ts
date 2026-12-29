@@ -74,20 +74,25 @@ export class AuditLogger {
     }
   }
 
-  private redactArguments(args: Record<string, any>): Record<string, any> {
+  private redact(input: any): any {
     if (!this.redactSensitiveData) {
-      return args;
+      return input;
     }
 
     const sensitiveKeys = ["password", "secret", "token", "key", "authorization", "auth", "credential"];
+    const isSensitive = (name: string) => sensitiveKeys.some((sensitive) => name.toLowerCase().includes(sensitive));
     const redact = (value: any, name = ""): any => {
-      if (sensitiveKeys.some((sensitive) => name.toLowerCase().includes(sensitive))) return "[REDACTED]";
+      if (isSensitive(name)) return "[REDACTED]";
       if (typeof value === "string") return value.length > 500 ? value.substring(0, 500) + "... [TRUNCATED]" : value;
       if (Array.isArray(value)) return value.map((item) => redact(item));
-      if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redact(item, key)]));
+      if (value && typeof value === "object") {
+        // In a filter, { column: "token", value: "..." }, the name of the value is in 'column'.
+        const nameOf = (key: string) => (key === "value" && typeof value.column === "string" && isSensitive(value.column) ? value.column : key);
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redact(item, nameOf(key))]));
+      }
       return value;
     };
-    return redact(args);
+    return redact(input);
   }
 
   /**
@@ -110,7 +115,7 @@ export class AuditLogger {
     try {
       const logEntry = {
         ...entry,
-        arguments: entry.arguments ? this.redactArguments(entry.arguments) : undefined,
+        arguments: entry.arguments ? this.redact(entry.arguments) : undefined,
       };
 
       // If sinks are configured, dispatch to the appropriate sinks
@@ -242,7 +247,7 @@ export class AuditLogger {
   }
 
   /**
-   * Truncate result data for verbose logging to prevent huge log entries
+   * Redact and truncate result data for verbose logging to prevent huge log entries
    */
   private truncateResultData(data: any): any {
     if (!data) return undefined;
@@ -253,14 +258,15 @@ export class AuditLogger {
         return {
           _truncated: true,
           _totalCount: data.length,
-          items: data.slice(0, 10),
+          items: this.redact(data.slice(0, 10)),
         };
       }
-      return data;
+      return this.redact(data);
     }
 
     // If it's a large object (stringified > 10KB), truncate
-    const stringified = JSON.stringify(data);
+    const redacted = this.redact(data);
+    const stringified = JSON.stringify(redacted);
     if (stringified.length > 10000) {
       return {
         _truncated: true,
@@ -269,6 +275,6 @@ export class AuditLogger {
       };
     }
 
-    return data;
+    return redacted;
   }
 }

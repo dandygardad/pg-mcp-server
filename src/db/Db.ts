@@ -1,5 +1,6 @@
 import pg from "pg";
 import { connectionSlots } from "./Slots.js";
+import { resultTypes, uniqueNames } from "./resultTypes.js";
 import { assertSafeRole } from "./roleGuard.js";
 
 export interface DbConfig {
@@ -27,12 +28,8 @@ export interface WritableTransaction {
 
 export class ReadOnlyError extends Error {}
 
-// date, timestamp, timestamptz: keep PostgreSQL's text, a JS Date would shift the time zone.
-const TEXT_OIDS = [1082, 1114, 1184];
-const types = {
-  getTypeParser: (oid: number, format?: any) =>
-    TEXT_OIDS.includes(oid) ? (value: string) => value : pg.types.getTypeParser(oid, format),
-};
+/** PostgreSQL enforces the statement timeout. This much later we stop waiting for an answer from a dead network. */
+const NETWORK_GRACE_MS = 5000;
 
 /** The only way to run SQL. Each operation gets its own connection, so no session state survives it. */
 export class Db {
@@ -49,7 +46,7 @@ export class Db {
       if (this.config.readonly && this.config.roleGuard) await assertSafeRole(q);
       return await fn(q);
     } finally {
-      await client.end();
+      await close(client);
     }
   }
 
@@ -100,7 +97,7 @@ export class Db {
     try {
       await q("BEGIN READ WRITE");
     } catch (error) {
-      await client.end();
+      await close(client);
       throw error;
     }
     return {
@@ -111,11 +108,11 @@ export class Db {
           const result = await client.query("COMMIT");
           if (result.command !== "COMMIT") throw new Error("Transaction was rolled back because a statement in it failed.");
         } finally {
-          await client.end();
+          await close(client);
         }
       },
       // Closing the connection makes PostgreSQL roll back, even if the transaction already failed.
-      rollback: () => client.end(),
+      rollback: () => close(client),
     };
   }
 
@@ -128,9 +125,11 @@ export class Db {
       database,
       user,
       password,
-      types,
+      types: resultTypes,
       ssl: sslMode === "disable" ? false : { rejectUnauthorized: sslMode === "verify-full", ca: sslCa },
       statement_timeout: this.config.statementTimeoutMs,
+      query_timeout: this.config.statementTimeoutMs + NETWORK_GRACE_MS,
+      keepAlive: true,
       connectionTimeoutMillis: this.config.connectionTimeoutMs,
       application_name: "pg-mcp-server",
     });
@@ -147,6 +146,13 @@ export class Db {
   }
 }
 
+/** Says goodbye to PostgreSQL, or drops the connection when the network does not answer. */
+async function close(client: pg.Client): Promise<void> {
+  const timer = setTimeout(() => (client as any).connection.stream.destroy(), NETWORK_GRACE_MS);
+  await client.end();
+  clearTimeout(timer);
+}
+
 /** The parenthesised options leave no room for ANALYZE, so the statement never runs. */
 export async function queryPlan(q: Query, sql: string, params: unknown[]): Promise<unknown> {
   return (await q(`EXPLAIN (VERBOSE, FORMAT JSON) ${sql}`, params)).rows[0]["QUERY PLAN"];
@@ -155,8 +161,10 @@ export async function queryPlan(q: Query, sql: string, params: unknown[]): Promi
 // The extended protocol makes PostgreSQL reject "COMMIT; DELETE ..." sent as one string.
 function queryOn(client: pg.Client): Query {
   return async (text, values = []) => {
-    const config = { text, values, queryMode: "extended" };
-    const result = await client.query(config);
-    return { rows: result.rows, rowCount: result.rowCount ?? 0 };
+    const config = { text, values, queryMode: "extended", rowMode: "array" as const };
+    const result = await client.query<unknown[]>(config);
+    const names = uniqueNames(result.fields.map((field) => field.name));
+    const rows = result.rows.map((row) => Object.fromEntries(row.map((value, i) => [names[i], value])));
+    return { rows, rowCount: result.rowCount ?? 0 };
   };
 }
