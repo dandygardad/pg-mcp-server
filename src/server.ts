@@ -89,7 +89,11 @@ function toFailure(error: unknown): ToolResult {
   if (error instanceof ToolError) return { success: false, error: error.code, message: error.message };
   if (error instanceof ReadOnlyError) return { success: false, error: "ENVIRONMENT_READONLY", message };
   if (error instanceof UnsafeRoleError) return { success: false, error: "UNSAFE_ROLE", message };
-  const hint = message?.includes("does not support SSL") ? "Set PGSSLMODE=disable (or sslMode) only if you accept an unencrypted connection." : HINTS[code ?? ""];
+  const hint = message?.includes("does not support SSL")
+    ? "Set PGSSLMODE=disable (or sslMode) only if you accept an unencrypted connection."
+    : message?.includes("Query read timeout")
+      ? "The server stopped answering. Check the network and VPN. If this was a write or a commit, look at the data first: it may still have been applied."
+      : HINTS[code ?? ""];
   return { success: false, error: "QUERY_FAILED", message: message || String(error), code, hint };
 }
 

@@ -16,7 +16,7 @@ function requireSql(query: unknown): string {
 
 const readData: McpTool = {
   name: "read_data",
-  description: "Runs one SELECT query and returns its rows. PostgreSQL runs it in a read-only transaction, so it cannot change data.",
+  description: "Runs one SELECT query and returns its rows. PostgreSQL runs it in a read-only transaction, so it cannot change data. Repeated column names are numbered, such as id and id_2.",
   tier: "reader",
   mutates: false,
   inputSchema: schema(
